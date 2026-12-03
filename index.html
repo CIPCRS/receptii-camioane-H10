@@ -447,7 +447,7 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
       <div class="stats" id="kpStats"></div>
       <div class="card" style="padding:14px 16px;margin-bottom:14px"><div id="kpChart"></div></div>
       <div class="tablewrap"><table class="kpt"><thead><tr><th>Zi</th><th class="num">Paleți</th><th class="num">Target</th><th class="num">% target</th><th class="num">Camioane</th><th class="num">Paleți / camion</th><th class="num">Durată medie</th><th class="num">În standard</th><th class="num">Cumulat</th></tr></thead><tbody id="kpBody"></tbody></table></div>
-      <p class="muted" style="font-size:12px;margin-top:10px">Paleții numărați ai recepțiilor finalizate, pe ziua operațională în care s-a terminat recepția; ziua operațională curentă nu se contorizează — apare după ce se încheie (la ora de început a zilei următoare). Target pe zi lucrătoare (luni–vineri); sâmbăta și duminica nu au target, dar paleții descărcați atunci se adună la lună. Recepțiile șterse nu se numără.</p>
+      <p class="muted" style="font-size:12px;margin-top:10px">Paleții numărați ai recepțiilor finalizate, pe ziua operațională în care s-a terminat recepția; ziua operațională curentă nu se contorizează — apare după ce se încheie (la ora de început a zilei următoare). Target pe zi lucrătoare (luni–vineri, fără zilele libere legale din România — Anul Nou, 24 ianuarie, Paște, 1 Mai, 1 Iunie, Rusalii, 15 August, Sf. Andrei, 1 Decembrie, Crăciun); weekendul și zilele libere de stat nu au target, dar paleții descărcați atunci se adună la lună. Recepțiile șterse nu se numără.</p>
     </section>
     <section id="tab-settings" hidden>
       <div class="sec">
@@ -505,7 +505,7 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
 /* ============================================================
    Recepții camioane — aplicație PWA cu Firebase (Auth + Firestore)
    ============================================================ */
-const APP_VERSION = '3.10.4';
+const APP_VERSION = '3.11.0';
 const ROLES={admin:'Administrator',planner_admin:'Planificator admin',planner:'Planificator',warehouse:'Depozit',viewer:'Vizualizare',gate:'Portar'};
 const GATE_LABEL={in:'Intrat în curte',out:'Ieșit din curte',undo_in:'Anulat „Intrat în curte”',undo_out:'Anulat „Ieșit din curte”'};
 const roleOf=o=>o&&(o.role||(o.admin?'admin':o.planner?'planner':'warehouse'));
@@ -1159,7 +1159,21 @@ const MONTHS_RO=['ianuarie','februarie','martie','aprilie','mai','iunie','iulie'
 function monthKey(k){return k.slice(0,7)}
 function shiftMonth(mk,n){const [y,m]=mk.split('-').map(Number);const d=new Date(y,m-1+n,1);return d.getFullYear()+'-'+pad(d.getMonth()+1)}
 function monthDays(mk){const [y,m]=mk.split('-').map(Number);const n=new Date(y,m,0).getDate();return Array.from({length:n},(_,i)=>mk+'-'+pad(i+1))}
-function isWorkday(k){const d=new Date(dayKeyToTs(k)).getDay();return d>=1&&d<=5}
+/* zile libere legale în România (fixe + Paștele ortodox și Rusaliile, calculate) — nu intră la target */
+function orthodoxEaster(y){const a=y%4,b=y%7,c=y%19;const d=(19*c+15)%30;const e=(2*a+4*b-d+34)%7;const m=Math.floor((d+e+114)/31),day=((d+e+114)%31)+1;const j=new Date(Date.UTC(y,m-1,day));j.setUTCDate(j.getUTCDate()+13);return j}   // calendar iulian → gregorian (+13 zile)
+const HOL_CACHE={};
+function roHolidays(y){
+  if(HOL_CACHE[y])return HOL_CACHE[y];
+  const h={};const put=(m,d,ro,en)=>{h[y+'-'+pad(m)+'-'+pad(d)]={ro,en}};
+  put(1,1,'Anul Nou',"New Year's Day");put(1,2,'A doua zi de Anul Nou',"Day after New Year");put(1,6,'Boboteaza','Epiphany');put(1,7,'Sfântul Ioan Botezătorul','St. John the Baptist');put(1,24,'Ziua Unirii Principatelor','Union Day');
+  put(5,1,'Ziua Muncii','Labour Day');put(6,1,'Ziua Copilului',"Children's Day");put(8,15,'Adormirea Maicii Domnului','Assumption of Mary');put(11,30,'Sfântul Andrei','St. Andrew');put(12,1,'Ziua Națională a României','National Day');put(12,25,'Crăciunul','Christmas Day');put(12,26,'A doua zi de Crăciun','Second day of Christmas');
+  const e=orthodoxEaster(y);const off=(n,ro,en)=>{const d=new Date(e);d.setUTCDate(d.getUTCDate()+n);put(d.getUTCMonth()+1,d.getUTCDate(),ro,en)};
+  off(-2,'Vinerea Mare','Good Friday');off(0,'Paștele ortodox','Orthodox Easter');off(1,'A doua zi de Paște','Easter Monday');off(49,'Rusalii','Pentecost');off(50,'A doua zi de Rusalii','Whit Monday');
+  return HOL_CACHE[y]=h;
+}
+function holidayOf(k){return roHolidays(+k.slice(0,4))[k]||null}
+function isWorkday(k){const d=new Date(dayKeyToTs(k)).getDay();return d>=1&&d<=5&&!holidayOf(k)}
+function offLabel(k,lang){const h=holidayOf(k);if(h)return lang==='en'?'bank holiday · '+h.en:'zi liberă stat · '+h.ro;return 'weekend'}
 /* recepțiile finalizate din luna cerută: din cele încărcate (ultimele 1500) sau, pentru luni mai vechi, dintr-o interogare separată, ținută în memorie */
 function kpiReceptions(mk){
   const start=dayKeyToTs(mk+'-01')-12*3600000+S.dayStart*3600000;      // 00:00 ziua 1 + dayStart
@@ -1181,8 +1195,8 @@ function kpiCompute(mk){
     const pallets=rs.reduce((a,r)=>a+(+r.pallets||0),0),trucks=rs.length;
     const withStd=rs.filter(r=>r.stdTotal!=null);const inStd=withStd.filter(r=>totalMs(r)/60000<=r.stdTotal).length;
     const avg=trucks?rs.reduce((a,r)=>a+totalMs(r),0)/trucks:null;
-    const work=isWorkday(k);const past=k<today;
-    return {k,pallets,trucks,avg,inStd,withStd:withStd.length,work,past,target:work?T:0,pct:work&&T?pallets/T:null}});
+    const work=isWorkday(k);const past=k<today;const holiday=holidayOf(k);
+    return {k,pallets,trucks,avg,inStd,withStd:withStd.length,work,past,holiday,target:work?T:0,pct:work&&T?pallets/T:null}});
   let cum=0;days.forEach(d=>{cum+=d.pallets;d.cum=cum});
   const workAll=days.filter(d=>d.work).length,workElapsed=days.filter(d=>d.work&&d.past).length;
   const total=days.reduce((a,d)=>a+d.pallets,0),trucks=days.reduce((a,d)=>a+d.trucks,0);
@@ -1200,7 +1214,7 @@ function kpiChart(K){
   g+=ticks.map(t=>t===K.T?`<text x="${padL-6}" y="${y(t)+4}" text-anchor="end" style="fill:var(--ink);font-weight:600">${t}</text>`:`<line class="ax" x1="${padL}" x2="${W-padR}" y1="${y(t)}" y2="${y(t)}"/><text x="${padL-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`).join('');
   days.forEach((d,i)=>{const x=padL+i*iw+(iw-bw)/2;const h=Math.max(0,y(0)-y(d.pallets));
     const cls='bar'+(d.work?(d.pallets<K.T&&d.past?' under':''):' we');
-    if(d.pallets>0||(d.work&&d.past))g+=`<rect class="${cls}" x="${x}" y="${y(d.pallets)}" width="${bw}" height="${h}" rx="3"><title>${fmtDayKey(d.k)}: ${d.pallets} paleți${d.work?' · target '+K.T+' ('+Math.round((d.pct||0)*100)+'%)':' · weekend'} · ${d.trucks} camioane</title></rect>`;
+    if(d.pallets>0||(d.work&&d.past))g+=`<rect class="${cls}" x="${x}" y="${y(d.pallets)}" width="${bw}" height="${h}" rx="3"><title>${fmtDayKey(d.k)}: ${d.pallets} paleți${d.work?' · target '+K.T+' ('+Math.round((d.pct||0)*100)+'%)':' · '+offLabel(d.k)} · ${d.trucks} camioane</title></rect>`;
     if(n<=31&&(i%2===0||n<=16))g+=`<text x="${x+bw/2}" y="${H-padB+14}" text-anchor="middle">${d.k.slice(8)}</text>`});
   g+=`<line class="tgt" x1="${padL}" x2="${W-padR}" y1="${y(K.T)}" y2="${y(K.T)}"/><text x="${W-padR}" y="${y(K.T)-5}" text-anchor="end">target ${K.T} / zi</text>`;
   return g+'</svg>';
@@ -1232,14 +1246,14 @@ const KPI_L={
     sPallets:'Paleți descărcați',sTrucks:'camioane',sTargetToDate:'Target la zi',sTargetMonth:'Target lună',sVs:'Realizat vs target',sPal:'paleți',sOverUnder:'Zile peste / sub target',sAvg:'medie',sAvgU:'paleți / zi lucrătoare',sForecast:'Estimare final de lună',sBest:'Cea mai bună zi',sPerTruck:'Paleți / camion',sStd:'Recepții în timpul standard',sAvgDur:'durată medie',
     chartTitle:'Paleți descărcați pe zile',cumTitle:'Evoluție cumulată în lună',cumLegend:'linie punctată = target cumulat · linie plină = realizat',
     weekTitle:'Sinteză pe săptămâni',week:'Săptămâna',dayTitle:'Detaliu pe zile',day:'Zi',pallets:'Paleți',targetCol:'Target',pct:'% target',trucks:'Camioane',perTruck:'Paleți / camion',avgDur:'Durată medie',inStd:'În standard',cum:'Cumulat',weekend:'weekend',
-    note:'Paleții numărați ai recepțiilor finalizate, atribuiți zilei operaționale în care s-a încheiat recepția (ziua operațională începe la ora {h}:00). Target pe zi lucrătoare (luni–vineri); sâmbăta și duminica nu au target, dar paleții descărcați atunci se adună la lună. Ziua operațională curentă nu este inclusă până la încheierea ei.',
+    note:'Paleții numărați ai recepțiilor finalizate, atribuiți zilei operaționale în care s-a încheiat recepția (ziua operațională începe la ora {h}:00). Target pe zi lucrătoare (luni–vineri, fără zilele libere legale din România); weekendul și zilele libere de stat nu au target, dar paleții descărcați atunci se adună la lună. Ziua operațională curentă nu este inclusă până la încheierea ei.',
     print:'Tipărește / salvează PDF',none:'Nicio recepție finalizată în această lună.',
     months:MONTHS_RO,dn:['Duminică','Luni','Marți','Miercuri','Joi','Vineri','Sâmbătă']},
   en:{title:'Truck unloading KPI report',sub:'Pallets unloaded vs target',gen:'Generated',by:'by',month:'Month',target:'target',perDay:'pallets / working day',workdays:'working days',closed:'completed',
     sPallets:'Pallets unloaded',sTrucks:'trucks',sTargetToDate:'Target to date',sTargetMonth:'Monthly target',sVs:'Achieved vs target',sPal:'pallets',sOverUnder:'Days above / below target',sAvg:'average',sAvgU:'pallets / working day',sForecast:'Month-end forecast',sBest:'Best day',sPerTruck:'Pallets / truck',sStd:'Receptions within standard time',sAvgDur:'average duration',
     chartTitle:'Pallets unloaded per day',cumTitle:'Cumulative progress in the month',cumLegend:'dashed line = cumulative target · solid line = achieved',
     weekTitle:'Weekly summary',week:'Week',dayTitle:'Daily detail',day:'Day',pallets:'Pallets',targetCol:'Target',pct:'% target',trucks:'Trucks',perTruck:'Pallets / truck',avgDur:'Avg. duration',inStd:'Within standard',cum:'Cumulative',weekend:'weekend',
-    note:'Counted pallets of completed receptions, assigned to the operational day on which the reception was completed (the operational day starts at {h}:00). Target applies to working days (Monday–Friday); Saturdays and Sundays carry no target, but pallets unloaded then count towards the month. The current operational day is not included until it ends.',
+    note:'Counted pallets of completed receptions, assigned to the operational day on which the reception was completed (the operational day starts at {h}:00). Target applies to working days (Monday–Friday, excluding Romanian bank holidays); weekends and bank holidays carry no target, but pallets unloaded then count towards the month. The current operational day is not included until it ends.',
     print:'Print / save as PDF',none:'No completed receptions in this month.',
     months:['January','February','March','April','May','June','July','August','September','October','November','December'],dn:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']}
 };
@@ -1262,7 +1276,7 @@ function kpiReportHtml(K,lang){
   const weeks=kpiWeeks(K).map(w=>{const p=w.target?Math.round(w.pallets/w.target*100):null;const pc=p==null?'':p>=100?'ok':p>=90?'warn':'bad';
     return `<tr><td>${w.from.slice(8)}.${m} – ${w.to.slice(8)}.${m}</td><td class="num"><b>${num(w.pallets)}</b></td><td class="num">${w.target?num(w.target):'—'}</td><td class="num">${p==null?'—':`<span class="pill ${pc}">${p} %</span>`}</td><td class="num">${w.trucks}</td><td class="num">${w.trucks?Math.round(w.pallets/w.trucks):'—'}</td></tr>`}).join('');
   const rows=K.days.filter(d=>d.past||d.pallets>0).map(d=>{const p=d.pct==null?null:Math.round(d.pct*100);const pc=p==null?'':p>=100?'ok':p>=90?'warn':'bad';
-    return `<tr class="${d.work?'':'we'}"><td>${fd(d.k)}${d.work?'':' <span class="muted">'+L.weekend+'</span>'}</td><td class="num"><b>${d.pallets}</b></td><td class="num">${d.work?d.target:'—'}</td><td class="num">${p==null?'—':`<span class="pill ${pc}">${p} %</span>`}</td><td class="num">${d.trucks}</td><td class="num">${d.trucks?Math.round(d.pallets/d.trucks):'—'}</td><td class="num">${d.avg!=null?fmtMin(d.avg):'—'}</td><td class="num">${d.withStd?Math.round(d.inStd/d.withStd*100)+' %':'—'}</td><td class="num">${num(d.cum)}</td></tr>`}).join('')||`<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">${L.none}</td></tr>`;
+    return `<tr class="${d.work?'':'we'}"><td>${fd(d.k)}${d.work?'':' <span class="muted">'+offLabel(d.k,lang)+'</span>'}</td><td class="num"><b>${d.pallets}</b></td><td class="num">${d.work?d.target:'—'}</td><td class="num">${p==null?'—':`<span class="pill ${pc}">${p} %</span>`}</td><td class="num">${d.trucks}</td><td class="num">${d.trucks?Math.round(d.pallets/d.trucks):'—'}</td><td class="num">${d.avg!=null?fmtMin(d.avg):'—'}</td><td class="num">${d.withStd?Math.round(d.inStd/d.withStd*100)+' %':'—'}</td><td class="num">${num(d.cum)}</td></tr>`}).join('')||`<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">${L.none}</td></tr>`;
   const css=`:root{--surface:#FFFFFF;--surface2:#EAEEF3;--line:#D6DCE4;--line2:#C3CBD6;--ink:#1A2230;--muted:#7A8594;--accent:#245C9E;--accent-soft:#E3ECF7;--ok:#2E8B57;--ok-soft:#E1F2E8;--warn:#C97A0E;--warn-soft:#FBEED6;--bad:#C4352B;--bad-soft:#F9E1DE;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"SF Mono",Consolas,monospace}
 *{box-sizing:border-box}body{font-family:var(--sans);margin:0;padding:28px 32px;color:var(--ink);background:#fff;max-width:1100px;margin:0 auto}h1{font-size:22px;margin:0 0 2px}h2{font-size:15px;margin:28px 0 10px;padding-top:12px;border-top:2px solid var(--accent)}.muted{color:var(--muted);font-size:12px}.head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}.head .r{text-align:right;font-size:12px;color:var(--muted)}.badge{display:inline-block;background:var(--accent);color:#fff;font-weight:600;font-size:13px;padding:4px 10px;border-radius:6px;margin-top:6px}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 6px}@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}.stat{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px}.stat .l{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:500}.stat .v{font-family:var(--mono);font-size:22px;font-weight:500;margin-top:2px;font-variant-numeric:tabular-nums}.stat .sub{font-size:11.5px;color:var(--muted);margin-top:2px}.stat.ok .v{color:var(--ok)}.stat.warn .v{color:var(--warn)}.stat.bad .v{color:var(--bad)}
@@ -1273,7 +1287,7 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:6px 9px
 .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
 .pbtn{display:inline-block;margin-top:8px;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 14px;font:600 13px var(--sans);cursor:pointer}
 @media print{.pbtn{display:none}body{padding:0}h2{break-after:avoid}.card,.stat,tr{break-inside:avoid}@page{margin:14mm}}`;
-  const legend=`<div class="legend"><span><i style="background:var(--accent)"></i>${lang==='en'?'target reached':'target atins'}</span><span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>${lang==='en'?'below target':'sub target'}</span><span><i style="background:var(--line2)"></i>${L.weekend}</span><span><i style="border-top:2px dashed var(--ink);height:0;width:16px;vertical-align:3px"></i>${L.target} ${K.T}</span></div>`;
+  const legend=`<div class="legend"><span><i style="background:var(--accent)"></i>${lang==='en'?'target reached':'target atins'}</span><span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>${lang==='en'?'below target':'sub target'}</span><span><i style="background:var(--line2)"></i>${lang==='en'?'weekend / bank holiday':'weekend / zi liberă stat'}</span><span><i style="border-top:2px dashed var(--ink);height:0;width:16px;vertical-align:3px"></i>${L.target} ${K.T}</span></div>`;
   return `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${L.title} · ${L.months[+m-1]} ${y}</title><style>${css}</style></head><body>
 <div class="head"><div><h1>${L.title}</h1><div class="muted">${L.sub} · Hala 10</div><div class="badge">${L.months[+m-1]} ${y}</div></div>
 <div class="r">${L.gen} ${fmtDate(Date.now())} ${fmtTime(Date.now())}${S.me?.name?' '+L.by+' '+esc(S.me.name):''}<br>${K.workAll} ${L.workdays}${K.isCurrent?' · '+K.workElapsed+' '+L.closed:''} · ${L.target} ${K.T} ${L.perDay}<br><button class="pbtn" onclick="window.print()">🖨 ${L.print}</button></div></div>
@@ -1313,7 +1327,7 @@ function renderKpi(){
   $('#kpChart').innerHTML=kpiChart(K);
   const today=opKey(Date.now());
   el.innerHTML=K.days.filter(d=>d.past||d.pallets>0).map(d=>{const p=d.pct==null?null:Math.round(d.pct*100);const pc=p==null?'':p>=100?'ok':p>=90?'warn':'bad';
-    return `<tr class="${d.work?'':'we'} ${d.k===today?'today':''}"><td>${fmtDayKey(d.k)}${d.work?'':' <span class="muted" style="font-size:11px">weekend</span>'}</td><td class="num"><b>${d.pallets}</b></td><td class="num">${d.work?d.target:'—'}</td><td class="num">${p==null?'—':`<span class="pill ${pc}">${p} %</span>`}</td><td class="num">${d.trucks}</td><td class="num">${d.trucks?Math.round(d.pallets/d.trucks):'—'}</td><td class="num">${d.avg!=null?fmtMin(d.avg):'—'}</td><td class="num">${d.withStd?Math.round(d.inStd/d.withStd*100)+' %':'—'}</td><td class="num">${d.cum}</td></tr>`}).join('')||'<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">Nicio recepție finalizată în această lună.</td></tr>';
+    return `<tr class="${d.work?'':'we'} ${d.k===today?'today':''}"><td>${fmtDayKey(d.k)}${d.work?'':' <span class="muted" style="font-size:11px">'+offLabel(d.k)+'</span>'}</td><td class="num"><b>${d.pallets}</b></td><td class="num">${d.work?d.target:'—'}</td><td class="num">${p==null?'—':`<span class="pill ${pc}">${p} %</span>`}</td><td class="num">${d.trucks}</td><td class="num">${d.trucks?Math.round(d.pallets/d.trucks):'—'}</td><td class="num">${d.avg!=null?fmtMin(d.avg):'—'}</td><td class="num">${d.withStd?Math.round(d.inStd/d.withStd*100)+' %':'—'}</td><td class="num">${d.cum}</td></tr>`}).join('')||'<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">Nicio recepție finalizată în această lună.</td></tr>';
 }
 $('#kpPrev').addEventListener('click',()=>{S.kpiMonth=shiftMonth(S.kpiMonth||monthKey(opKey(Date.now())),-1);renderKpi()});
 $('#kpNext').addEventListener('click',()=>{S.kpiMonth=shiftMonth(S.kpiMonth||monthKey(opKey(Date.now())),1);renderKpi()});
