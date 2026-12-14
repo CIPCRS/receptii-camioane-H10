@@ -479,6 +479,14 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
         <details class="admin-only" style="margin-bottom:10px"><summary style="cursor:pointer;font-size:13px;color:var(--accent)">Probleme pe etape — la ce etapă apare fiecare problemă</summary><p style="font-size:12px">Bifează la ce etape apare fiecare problemă; se salvează automat. Pe o etapă apar <b>doar</b> problemele bifate pentru ea; problemele nebifate rămân disponibile la fila „General” a recepției. (Cât timp nu există nicio bifă, toate problemele apar la toate etapele.)</p><div class="pstab" id="pstab"></div></details>
         <div class="inl recv-only"><input id="prNew" placeholder="Problemă nouă"><button class="btn" id="prAdd">Adaugă</button></div>
       </div>
+      <div class="sec admin-only">
+        <h2>Backup &amp; restaurare</h2>
+        <p>Copie completă a datelor, independentă de Firebase, pe care o ții pe SharePoint / calculator. <b>Backup complet (JSON)</b> conține tot: recepții, programări, lista documentelor și pozelor, furnizori, setări, operatori (fără PIN-uri). <b>Arhiva de fișiere (ZIP)</b> conține PDF-urile scanate și pozele din intervalul ales — fă-o pe săptămâni sau pe lună, după mărime. Pentru restaurare, alege fișierul JSON (datele) sau ZIP (fișierele) — se încarcă înapoi în baza curentă sau într-un proiect Firebase nou, cu aceleași reguli.</p>
+        <div class="inl" style="flex-wrap:wrap;gap:8px"><button class="btn primary" id="bkExport">⤓ Backup complet (JSON)</button>
+          <span class="muted" style="font-size:12.5px">Fișiere:</span><input type="date" id="bkFrom" style="width:150px"><input type="date" id="bkTo" style="width:150px"><button class="btn" id="bkZip">⤓ Arhivă fișiere (ZIP)</button>
+          <label class="btn" style="cursor:pointer">⤒ Restaurează din fișier…<input type="file" id="bkRestoreFile" accept=".json,.zip" hidden></label></div>
+        <p class="muted" id="bkMsg" style="font-size:12.5px;margin:8px 0 0"></p>
+      </div>
       <div class="sec">
         <h2>Date</h2>
         <p id="dataInfo">Datele se salvează în Firebase Firestore și se sincronizează în timp real între toate dispozitivele. Aplicația funcționează și fără semnal: modificările se trimit când revine conexiunea.</p>
@@ -506,7 +514,7 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
 /* ============================================================
    Recepții camioane — aplicație PWA cu Firebase (Auth + Firestore)
    ============================================================ */
-const APP_VERSION = '3.12.0';
+const APP_VERSION = '3.13.0';
 const ROLES={admin:'Administrator',planner_admin:'Planificator admin',planner:'Planificator',warehouse:'Depozit',viewer:'Vizualizare',gate:'Portar'};
 const GATE_LABEL={in:'Intrat în curte',out:'Ieșit din curte',undo_in:'Anulat „Intrat în curte”',undo_out:'Anulat „Ieșit din curte”'};
 const roleOf=o=>o&&(o.role||(o.admin?'admin':o.planner?'planner':'warehouse'));
@@ -1844,7 +1852,7 @@ function zipStore(files){ // files: [{name,data:string}]
   const enc=new TextEncoder(),parts=[],cd=[];let off=0;const d=new Date();
   const dosT=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1),dosD=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
   const u16=v=>[v&255,(v>>8)&255],u32=v=>[v&255,(v>>8)&255,(v>>16)&255,(v>>>24)&255];
-  for(const f of files){const name=enc.encode(f.name),data=enc.encode(f.data),crc=crc32(data);
+  for(const f of files){const name=enc.encode(f.name),data=f.data instanceof Uint8Array?f.data:enc.encode(f.data),crc=crc32(data);
     const lh=new Uint8Array([...u32(0x04034b50),...u16(20),...u16(0x800),...u16(0),...u16(dosT),...u16(dosD),...u32(crc),...u32(data.length),...u32(data.length),...u16(name.length),...u16(0),...name]);
     parts.push(lh,data);
     cd.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0x800),...u16(0),...u16(dosT),...u16(dosD),...u32(crc),...u32(data.length),...u32(data.length),...u16(name.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off),...name]));
@@ -2024,6 +2032,96 @@ function checkForcedPin(){
   });
   setTimeout(()=>{const i=$('#fp1');if(i)i.focus()},50);
 }
+/* ---------- Backup complet & restaurare (doar administrator) ---------- */
+const BK_COLS=['receptions','schedules','documents','photos','pinstate'];
+async function readAll(col,orderField){   // citește toată colecția, în pagini de 1000
+  const out=[];let last=null;
+  for(;;){let q=fs.collection(col).orderBy(orderField).limit(1000);if(last)q=q.startAfter(last);const snap=await q.get();
+    snap.docs.forEach(d=>out.push({_id:d.id,...d.data()}));if(snap.docs.length<1000)break;last=snap.docs[snap.docs.length-1]}
+  return out;
+}
+const BK_ORDER={receptions:'startedAt',schedules:'day',documents:'at',photos:'at',pinstate:'changedAt'};
+async function buildBackup(onProgress){
+  const data={app:'receptii-camioane-H10',format:1,version:APP_VERSION,exportedAt:Date.now(),exportedBy:S.me?.name||'',projectId:CFG.firebase?.projectId||'',collections:{},config:{},public:{}};
+  for(const c of BK_COLS){onProgress&&onProgress('citesc '+c+'…');data.collections[c]=await readAll(c,BK_ORDER[c])}
+  for(const d of ['suppliers','settings']){const s=await fs.doc('config/'+d).get();data.config[d]=s.exists?s.data():null}
+  const op=await fs.doc('public/operators').get();data.public.operators=op.exists?op.data():null;
+  return data;
+}
+function downloadBlob(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},3000)}
+/* ZIP: zipStore (STORE) este definit la exportul Excel; aici doar cititorul */
+function zipRead(buf){   // doar arhive STORE (cele produse de aplicație) → [{name,data}]
+  const u8=new Uint8Array(buf),dv=new DataView(buf),dec=new TextDecoder();const out=[];let p=0;
+  while(p+30<=u8.length&&dv.getUint32(p,true)===0x04034b50){const method=dv.getUint16(p+8,true),csz=dv.getUint32(p+18,true),nl=dv.getUint16(p+26,true),el=dv.getUint16(p+28,true);
+    const name=dec.decode(u8.subarray(p+30,p+30+nl));const start=p+30+nl+el;if(method!==0)throw new Error('Arhiva nu este în formatul aplicației (fișier comprimat): '+name);
+    out.push({name,data:u8.subarray(start,start+csz)});p=start+csz}
+  return out;
+}
+async function fetchBytes(path){const u=await fileUrl(path);const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);return new Uint8Array(await r.arrayBuffer())}
+async function exportFilesZip(from,to,onProgress){
+  const docs=(await fs.collection('documents').where('day','>=',from).where('day','<=',to).get()).docs.map(d=>d.data()).filter(d=>d.path);
+  const recIds=new Set(docs.map(d=>d.receptionId));
+  const ph=[];for(const ids of chunk([...recIds],30)){const q=await fs.collection('photos').where('receptionId','in',ids).get();q.docs.forEach(d=>{const p=d.data();if(p.path)ph.push(p)})}
+  const total=docs.reduce((a,d)=>a+(d.size||0),0);
+  if(!docs.length&&!ph.length){toast('Niciun fișier în intervalul ales');return null}
+  if(total>700*1048576&&!confirm('Arhiva ar avea ~'+fmtSize(total)+'. Browserul poate rămâne fără memorie — alege un interval mai scurt (o săptămână). Continui totuși?'))return null;
+  const files=[];const idx=[];let n=0;
+  for(const d of docs){onProgress&&onProgress(`fișier ${++n} din ${docs.length+ph.length}…`);try{files.push({name:d.path,data:await fetchBytes(d.path)});idx.push({path:d.path,receptionId:d.receptionId,supplier:d.supplier,plate:d.plate,day:d.day,name:d.name,contentType:d.contentType||'application/pdf'})}catch(e){console.warn('lipsă',d.path,e)}}
+  for(const p of ph){onProgress&&onProgress(`fișier ${++n} din ${docs.length+ph.length}…`);try{files.push({name:p.path,data:await fetchBytes(p.path)});idx.push({path:p.path,receptionId:p.receptionId,contentType:'image/jpeg'})}catch(e){console.warn('lipsă',p.path,e)}}
+  files.push({name:'index.json',data:new TextEncoder().encode(JSON.stringify({app:'receptii-camioane-H10',files:idx,from,to,exportedAt:Date.now()}))});
+  return {blob:zipStore(files),count:files.length-1,size:total};
+}
+function chunk(a,n){const o=[];for(let i=0;i<a.length;i+=n)o.push(a.slice(i,i+n));return o}
+async function restoreBackup(data,onProgress){
+  if(!data||data.app!=='receptii-camioane-H10'||!data.collections)throw new Error('Fișierul nu este un backup al acestei aplicații');
+  let written=0;
+  for(const c of BK_COLS){const rows=data.collections[c]||[];
+    for(const part of chunk(rows,400)){const b=fs.batch();part.forEach(r=>{const {_id,...doc}=r;b.set(fs.doc(c+'/'+(_id||doc.id)),doc)});await b.commit();written+=part.length;onProgress&&onProgress(c+': '+written+' documente…')}}
+  for(const d of ['suppliers','settings'])if(data.config&&data.config[d])await fs.doc('config/'+d).set(data.config[d]);
+  if(data.public&&data.public.operators){const cur=await fs.doc('public/operators').get();
+    if(!cur.exists||confirm('Suprascriu și lista de operatori (nume, roluri) din backup? Conturile de autentificare (PIN-urile) nu fac parte din backup — se recreează din Firebase Console → Authentication.'))await fs.doc('public/operators').set(data.public.operators)}
+  return written;
+}
+async function restoreFilesZip(buf,onProgress){
+  const files=zipRead(buf);const idxF=files.find(f=>f.name==='index.json');if(!idxF)throw new Error('Arhiva nu conține index.json — nu este o arhivă făcută de aplicație');
+  const idx=JSON.parse(new TextDecoder().decode(idxF.data));const meta=Object.fromEntries((idx.files||[]).map(f=>[f.path,f]));let n=0;
+  for(const f of files){if(f.name==='index.json')continue;const m=meta[f.name]||{};onProgress&&onProgress(`încarc ${++n} din ${files.length-1}…`);
+    await uploadFile(f.name,new Blob([f.data],{type:m.contentType||'application/octet-stream'}),m.contentType||'application/octet-stream',{restored:'1'})}
+  return n;
+}
+/* UI */
+function bkMsg(t){const el=$('#bkMsg');if(el)el.textContent=t}
+$('#bkExport')?.addEventListener('click',async()=>{
+  if(!S.isAdmin){toast('Doar administratorul poate face backup');return}
+  const btn=$('#bkExport');btn.disabled=true;
+  try{const data=await buildBackup(bkMsg);const json=JSON.stringify(data);
+    const counts=BK_COLS.map(c=>c+' '+data.collections[c].length).join(', ');
+    downloadBlob(new Blob([json],{type:'application/json'}),'backup_receptii_H10_'+opKey(Date.now())+'.json');
+    bkMsg('Backup descărcat ('+fmtSize(json.length)+'): '+counts+'.');toast('Backup complet descărcat')}
+  catch(e){console.error(e);bkMsg('Eroare: '+(e.code||e.message||e))}
+  btn.disabled=false;
+});
+$('#bkZip')?.addEventListener('click',async()=>{
+  if(!S.isAdmin){toast('Doar administratorul poate face backup');return}
+  const from=$('#bkFrom').value,to=$('#bkTo').value;if(!from||!to){toast('Alege intervalul (De la / Până la)');return}
+  const btn=$('#bkZip');btn.disabled=true;
+  try{const r=await exportFilesZip(from,to,bkMsg);if(r){downloadBlob(r.blob,'documente_H10_'+from+'_'+to+'.zip');bkMsg(`Arhivă descărcată: ${r.count} fișiere, ${fmtSize(r.blob.size)}.`)}}
+  catch(e){console.error(e);bkMsg('Eroare: '+(e.code||e.message||e))}
+  btn.disabled=false;
+});
+$('#bkRestoreFile')?.addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(!S.isAdmin){toast('Doar administratorul poate restaura');return}
+  try{
+    if(/\.zip$/i.test(f.name)){
+      if(!confirm('Încarc fișierele din arhiva „'+f.name+'” înapoi în spațiul de stocare (cele existente cu același nume se suprascriu)?'))return;
+      const n=await restoreFilesZip(await f.arrayBuffer(),bkMsg);bkMsg('Restaurate '+n+' fișiere din arhivă.');toast('Fișiere restaurate');return}
+    const data=JSON.parse(await f.text());const counts=BK_COLS.map(c=>c+': '+((data.collections||{})[c]||[]).length).join(', ');
+    if(!confirm('Restaurez din backup-ul din '+fmtDate(data.exportedAt||0)+' ('+counts+')?\n\nDocumentele existente cu același ID se suprascriu cu versiunea din backup; cele care nu sunt în backup rămân neatinse. Operația nu se poate anula.'))return;
+    const n=await restoreBackup(data,bkMsg);bkMsg('Restaurare încheiată: '+n+' documente scrise.');toast('Restaurare încheiată')}
+  catch(ex){console.error(ex);bkMsg('Eroare: '+(ex.code||ex.message||ex));toast('Restaurarea a eșuat')}
+});
+
 /* ---------- modale ---------- */
 function openModal(html){const m=$('#modal');m.innerHTML=`<div class="box" role="dialog" aria-modal="true">${html}</div>`;m.hidden=false;m.scrollTop=0;document.documentElement.classList.add('modal-open');
   const f=m.querySelector('input,select');if(f)setTimeout(()=>f.focus(),30)}
