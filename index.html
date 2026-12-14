@@ -385,6 +385,7 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
         <button class="btn" id="btnExport" title="Fișier Excel (.xlsx) cu recepțiile filtrate — câte o linie pe camion">⤓ Export Excel</button>
         <button class="btn" id="btnExportHtml" title="Raport cu pozele incluse, se deschide în orice browser">⤓ Raport cu poze (HTML)</button>
       </div>
+      <p class="muted" id="hInfo" style="font-size:12.5px;margin:0 0 10px"></p>
       <div class="tablewrap">
         <table>
           <thead><tr>
@@ -505,7 +506,7 @@ tr.urgentrow td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
 /* ============================================================
    Recepții camioane — aplicație PWA cu Firebase (Auth + Firestore)
    ============================================================ */
-const APP_VERSION = '3.11.0';
+const APP_VERSION = '3.12.0';
 const ROLES={admin:'Administrator',planner_admin:'Planificator admin',planner:'Planificator',warehouse:'Depozit',viewer:'Vizualizare',gate:'Portar'};
 const GATE_LABEL={in:'Intrat în curte',out:'Ieșit din curte',undo_in:'Anulat „Intrat în curte”',undo_out:'Anulat „Ieșit din curte”'};
 const roleOf=o=>o&&(o.role||(o.admin?'admin':o.planner?'planner':'warehouse'));
@@ -575,6 +576,7 @@ const shiftDay = (k,n)=>dayKey(dayKeyToTs(k)+n*86400000);
 const fmtDayKey = k=>{const [y,m,d]=k.split('-');const dn=['Duminică','Luni','Marți','Miercuri','Joi','Vineri','Sâmbătă'][new Date(+y,+m-1,+d).getDay()];return dn+' '+d+'.'+m+'.'+y};
 
 /* ---------- stare ---------- */
+const LIVE_DAYS=10;   // zile ținute în timp real (recepții); restul se citește la cerere
 const S = { pinState:{}, docs:{}, docSubs:{}, docList:[], docListUnsub:null, docUploading:{}, kpiMonth:null, kpiExtra:{}, dailyTarget:515, receptions:[], suppliers:[], problems:[], canRank:false, problemStageMap:{}, photos:{}, photoSubs:{}, photoCounts:{}, uiStage:{}, uploading:{}, operators:[], dayStart:7, shiftHours:8, schedules:[], schedExtra:[], schedDay:null, planners:[], isPlanner:false, role:'viewer', canRecv:false, canPlan:false, rolesMissing:false, admins:[], me:null, isAdmin:false, tab:'active', openRow:null, ready:false };
 let fb=null, auth=null, fs=null, st=null, pendingRender=false, unsubs=[];
 
@@ -737,12 +739,14 @@ function applyRoles(){
 }
 function onLogout(){
   clearInterval(lateTimer);lateTimer=null;lateKnown=new Set();if($('#lateAck'))closeModal();
-  unsubs.forEach(u=>u());unsubs=[];Object.values(S.photoSubs).forEach(u=>u());S.photoSubs={};S.photos={};Object.values(S.docSubs).forEach(u=>u());S.docSubs={};S.docs={};S.openRow=null;if(S.docListUnsub){S.docListUnsub();S.docListUnsub=null}S.docList=[];S.receptions=[];S.ready=false;chosenOp=null;pin='';
+  unsubs.forEach(u=>u());unsubs=[];Object.values(S.photoSubs).forEach(u=>u());S.photoSubs={};S.photos={};Object.values(S.docSubs).forEach(u=>u());S.docSubs={};S.docs={};S.openRow=null;if(S.docListUnsub){S.docListUnsub();S.docListUnsub=null}S.docList=[];S.docExtra={};S.months={};S.receptions=[];S.ready=false;chosenOp=null;pin='';
   $('#app').hidden=true;$('#login').hidden=false;
   loadPublicOperators().then(renderLogin);
 }
 function subscribe(){
-  unsubs.push(fs.collection('receptions').orderBy('startedAt','desc').limit(1500).onSnapshot(snap=>{
+  // economie de citiri: în timp real se urmăresc doar recepțiile din ultimele zile; istoricul mai vechi se încarcă la cerere, pe luni, o singură dată pe sesiune
+  S.liveFrom=Date.now()-LIVE_DAYS*86400000;S.months={};
+  unsubs.push(fs.collection('receptions').where('startedAt','>=',S.liveFrom).orderBy('startedAt','desc').onSnapshot(snap=>{
     S.receptions=snap.docs.map(d=>d.data());S.ready=true;scheduleRender();
   },e=>{console.error(e);toast('Eroare la citirea recepțiilor: '+e.code)}));
   unsubs.push(fs.doc('config/suppliers').onSnapshot(snap=>{
@@ -839,7 +843,7 @@ function render(){
   const act=S.receptions.filter(r=>r.status==='active');
   const done=S.receptions.filter(r=>r.status==='done');
   $('#nActive').textContent=act.length;$('#nDone').textContent=done.length;
-  renderStats(act,done);renderPlanned();renderActive(act);renderSchedule();renderHistory($('#fDel').checked?S.receptions.filter(r=>r.status==='deleted'):done);$('#nDel').textContent=S.receptions.filter(r=>r.status==='deleted').length;renderSuppliers();renderSettings();renderGate();renderKpi();
+  renderStats(act,done);renderPlanned();renderActive(act);renderSchedule();renderHistory(histRecs().filter(r=>r.status===($('#fDel').checked?'deleted':'done')));$('#nDel').textContent=S.receptions.filter(r=>r.status==='deleted').length;renderSuppliers();renderSettings();renderGate();renderKpi();
 }
 
 function renderStats(act,done){
@@ -928,7 +932,7 @@ function renderHistory(done){
   const sel=$('#fSup'),cur=sel.value;
   sel.innerHTML='<option value="">Toți</option>'+S.suppliers.slice().sort((a,b)=>a.name.localeCompare(b.name,'ro')).map(s=>`<option ${s.name===cur?'selected':''}>${esc(s.name)}</option>`).join('');
   const rows=filteredHistory(done);
-  const tb=$('#histBody');
+  const tb=$('#histBody');const hi=$('#hInfo');if(hi){const from=$('#fFrom').value;const liveDay=opKey(S.liveFrom||Date.now());hi.textContent=monthsLoading()?'se încarcă perioada cerută…':(from&&from<liveDay?rows.length+' recepții în perioada aleasă':`se afișează ultimele ${LIVE_DAYS} zile (${rows.length} recepții) — pentru perioade mai vechi alege „De la”, se încarcă la cerere`)}
   if(!rows.length){tb.innerHTML=`<tr><td colspan="11" class="muted" style="text-align:center;padding:30px">${$('#fDel').checked?'Nicio recepție ștearsă':'Nicio recepție finalizată'}${done.length?' pentru filtrele alese':''}.</td></tr>`;return}
   tb.innerHTML=rows.map(r=>{
     const tot=totalMs(r),min=Math.round(tot/60000),std=r.stdTotal,diff=std!=null?min-std:null,cls=ratioClass(min,std);
@@ -1139,17 +1143,25 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',e=>{if(!e.target.matches('[data-doc-input]'))return;const panel=e.target.closest('[data-docpanel]');const rec=S.receptions.find(r=>r.id===panel.dataset.docpanel);const files=Array.from(e.target.files||[]);const type='Documente';e.target.value='';if(rec&&files.length)addDocument(rec,type,files,e.target.dataset.docInput)});
 
 /* tab Documente: căutare în toate documentele */
+const DOC_DAYS=30;   // documente urmărite în timp real; cele mai vechi se încarcă la cerere, după filtrul de dată
 function docsQuery(){
-  if(S.docListUnsub)return;
-  S.docListUnsub=fs.collection('documents').orderBy('at','desc').limit(2000).onSnapshot(snap=>{S.docList=snap.docs.map(d=>d.data());renderDocs()},e=>{console.warn(e);$('#dInfo').textContent='Nu pot citi documentele: '+(e.code||e)});
+  if(S.docListUnsub)return;S.docExtra=S.docExtra||{};
+  S.docListUnsub=fs.collection('documents').where('at','>=',Date.now()-DOC_DAYS*86400000).orderBy('at','desc').onSnapshot(snap=>{S.docList=snap.docs.map(d=>d.data());renderDocs()},e=>{console.warn(e);$('#dInfo').textContent='Nu pot citi documentele: '+(e.code||e)});
+}
+function docsOlder(from,to){   // o singură citire pe interval (zile operaționale), ținută în memorie
+  const key=from+'|'+to;if(S.docExtra[key]||S.docExtra['loading:'+key])return;S.docExtra['loading:'+key]=true;
+  fs.collection('documents').where('day','>=',from).where('day','<=',to).get().then(q=>{S.docExtra[key]=q.docs.map(d=>d.data());delete S.docExtra['loading:'+key];renderDocs()}).catch(e=>{delete S.docExtra['loading:'+key];S.docExtra[key]=[];toast('Nu am putut încărca documentele: '+(e.code||e))});
 }
 function renderDocs(){
   const el=$('#dBody');if(!el||$('#tab-docs').hidden)return;
   const sel=$('#dType');
   const ss=$('#dSup'),curSup=ss.value;ss.innerHTML='<option value="">Toți</option>'+S.suppliers.slice().sort((a,b)=>a.name.localeCompare(b.name,'ro')).map(x=>`<option ${x.name===curSup?'selected':''}>${esc(x.name)}</option>`).join('');
   const pq=normPlate($('#dPlate').value),sup=ss.value,q=($('#dQ').value||'').trim().toLowerCase(),from=$('#dFrom').value,to=$('#dTo').value,type=sel.value;
-  const rows=S.docList.filter(d=>(!from||d.day>=from)&&(!to||d.day<=to)&&(!type||d.type===type)&&(!pq||normPlate(d.plate).includes(pq))&&(!sup||d.supplier===sup)&&(!q||String(d.name||'').toLowerCase().includes(q)));
-  $('#dInfo').textContent=rows.length+' documente'+(S.docList.length>=2000?' (afișate ultimele 2000 — folosește filtrele de dată)':'')+' · '+fmtSize(rows.reduce((a,d)=>a+(d.size||0),0));
+  const liveDay=opKey(Date.now()-DOC_DAYS*86400000);let pool=S.docList;
+  if(from&&from<liveDay){const upto=(to&&to<liveDay)?to:shiftDay(liveDay,-1);docsOlder(from,upto);const seen=new Set(pool.map(d=>d.id));Object.entries(S.docExtra||{}).forEach(([k,v])=>{if(k.startsWith('loading:'))return;v.forEach(d=>{if(!seen.has(d.id)){seen.add(d.id);pool=pool.concat([d])}})})}
+  const rows=pool.filter(d=>(!from||d.day>=from)&&(!to||d.day<=to)&&(!type||d.type===type)&&(!pq||normPlate(d.plate).includes(pq))&&(!sup||d.supplier===sup)&&(!q||String(d.name||'').toLowerCase().includes(q))).sort((a,b)=>(b.at||0)-(a.at||0));
+  const loading=Object.keys(S.docExtra||{}).some(k=>k.startsWith('loading:'));
+  $('#dInfo').textContent=(loading?'se încarcă perioada cerută… · ':'')+rows.length+' documente'+(from&&from<liveDay?'':` (ultimele ${DOC_DAYS} zile — pentru mai vechi alege „De la”)`)+' · '+fmtSize(rows.reduce((a,d)=>a+(d.size||0),0));
   el.innerHTML=rows.map(d=>`<tr><td>${fmtDayKey(d.day)}</td><td><b>${esc(d.supplier)}</b></td><td>${d.plate?`<span class="plate" style="font-size:11px;padding:1px 5px">${esc(d.plate)}</span>`:'—'}</td><td>📄 ${esc(d.name)}${d.type&&d.type!=='Documente'?` <span class="dtype">${esc(d.type)}</span>`:''}</td><td class="num">${fmtSize(d.size)}</td><td>${esc(d.by)}<div class="muted" style="font-size:11px">${fmtDate(d.at)} ${fmtTime(d.at)}</div></td><td style="white-space:nowrap"><button class="btn sm" data-docopen="${d.id}">⤓ Deschide</button> ${(S.isAdmin||(S.me&&d.byEmail===S.me.email&&S.canRecv))?`<button class="btn ghost sm" data-docdel="${d.id}">✕</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">Niciun document pentru filtrele alese.</td></tr>';
 }
 ['#dPlate','#dSup','#dQ','#dFrom','#dTo','#dType'].forEach(s=>$(s).addEventListener('input',renderDocs));
@@ -1175,18 +1187,34 @@ function holidayOf(k){return roHolidays(+k.slice(0,4))[k]||null}
 function isWorkday(k){const d=new Date(dayKeyToTs(k)).getDay();return d>=1&&d<=5&&!holidayOf(k)}
 function offLabel(k,lang){const h=holidayOf(k);if(h)return lang==='en'?'bank holiday · '+h.en:'zi liberă stat · '+h.ro;return 'weekend'}
 /* recepțiile finalizate din luna cerută: din cele încărcate (ultimele 1500) sau, pentru luni mai vechi, dintr-o interogare separată, ținută în memorie */
+/* încărcare la cerere a unei luni de recepții (după data de start, cu o zi în plus la început), ținută în memorie pe durata sesiunii */
+function monthRange(mk){const start=dayKeyToTs(mk+'-01')-12*3600000+S.dayStart*3600000;const end=dayKeyToTs(shiftMonth(mk,1)+'-01')-12*3600000+S.dayStart*3600000;return {start,end}}
+function loadMonth(mk){
+  if(S.months[mk]||S.months['loading:'+mk])return;
+  S.months['loading:'+mk]=true;const {start,end}=monthRange(mk);
+  fs.collection('receptions').where('startedAt','>=',start-86400000).where('startedAt','<',end).get()
+    .then(q=>{S.months[mk]=q.docs.map(d=>d.data());delete S.months['loading:'+mk];scheduleRender()})
+    .catch(e=>{delete S.months['loading:'+mk];S.months[mk]=[];toast('Nu am putut încărca luna '+mk+': '+(e.code||e))});
+}
+function monthsBetween(a,b){const out=[];let m=monthKey(a);const last=monthKey(b);while(m<=last){out.push(m);m=shiftMonth(m,1)}return out}
+function monthsLoading(){return Object.keys(S.months).some(k=>k.startsWith('loading:'))}
+/* recepțiile pentru istoric: fereastra live + lunile încărcate la cerere (fără dubluri; versiunea live are prioritate) */
+function histRecs(){
+  const from=$('#fFrom').value,to=$('#fTo').value||opKey(Date.now());
+  const liveDay=opKey(S.liveFrom||Date.now());
+  if(!(from&&from<liveDay))return S.receptions;   // fără filtru de dată: doar fereastra live
+  monthsBetween(from,to<liveDay?to:shiftDay(liveDay,-1)).forEach(loadMonth);
+  const seen=new Set(S.receptions.map(r=>r.id));const extra=[];
+  Object.entries(S.months).forEach(([k,v])=>{if(k.startsWith('loading:'))return;v.forEach(r=>{if(!seen.has(r.id)){seen.add(r.id);extra.push(r)}})});
+  return S.receptions.concat(extra);
+}
 function kpiReceptions(mk){
   const start=dayKeyToTs(mk+'-01')-12*3600000+S.dayStart*3600000;      // 00:00 ziua 1 + dayStart
   const end=dayKeyToTs(shiftMonth(mk,1)+'-01')-12*3600000+S.dayStart*3600000;
-  const oldest=S.receptions.length?Math.min(...S.receptions.map(r=>r.startedAt)):Date.now();
-  if(S.receptions.length<1500||oldest<=start){return S.receptions.filter(r=>r.status==='done'&&r.finishedAt>=start&&r.finishedAt<end)}
-  if(S.kpiExtra[mk])return S.kpiExtra[mk];
-  if(S.kpiExtra['loading:'+mk])return [];
-  S.kpiExtra['loading:'+mk]=true;
-  fs.collection('receptions').where('finishedAt','>=',start).where('finishedAt','<',end).get()
-    .then(q=>{S.kpiExtra[mk]=q.docs.map(d=>d.data()).filter(r=>r.status==='done');delete S.kpiExtra['loading:'+mk];scheduleRender()})
-    .catch(e=>{delete S.kpiExtra['loading:'+mk];S.kpiExtra[mk]=[];toast('Nu am putut încărca luna: '+(e.code||e))});
-  return [];
+  const liveCovers=S.liveFrom<=start-86400000;   // fereastra live acoperă toată luna → nu citim nimic în plus
+  if(!liveCovers){loadMonth(mk);if(!S.months[mk])return []}
+  const seen=new Set(S.receptions.map(r=>r.id));const pool=S.receptions.concat(liveCovers?[]:S.months[mk].filter(r=>!seen.has(r.id)));
+  return pool.filter(r=>r.status==='done'&&r.finishedAt>=start&&r.finishedAt<end);
 }
 function kpiCompute(mk){
   const T=S.dailyTarget||515,today=opKey(Date.now()),curM=monthKey(today);
@@ -1301,7 +1329,7 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:6px 9px
 }
 function kpiReportDownload(lang){
   const mk=S.kpiMonth||monthKey(opKey(Date.now()));
-  if(S.kpiExtra['loading:'+mk]){toast('Luna se încarcă încă — încearcă din nou în câteva secunde');return}
+  if(S.months['loading:'+mk]){toast('Luna se încarcă încă — încearcă din nou în câteva secunde');return}
   const K=kpiCompute(mk);const [y,m]=mk.split('-');
   const html=kpiReportHtml(K,lang);
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
@@ -1315,7 +1343,7 @@ function renderKpi(){
   if(!S.kpiMonth)S.kpiMonth=monthKey(opKey(Date.now()));
   const K=kpiCompute(S.kpiMonth);const [y,m]=K.mk.split('-');
   $('#kpLabel').textContent=MONTHS_RO[+m-1]+' '+y;$('#kpNext').disabled=K.mk>=monthKey(opKey(Date.now()));
-  $('#kpInfo').textContent=S.kpiExtra['loading:'+K.mk]?'se încarcă…':`${K.workAll} zile lucrătoare${K.isCurrent?' · '+K.workElapsed+' încheiate (ziua curentă nu se contorizează)':''} · target ${K.T} paleți / zi`;
+  $('#kpInfo').textContent=S.months['loading:'+K.mk]?'se încarcă…':`${K.workAll} zile lucrătoare${K.isCurrent?' · '+K.workElapsed+' încheiate (ziua curentă nu se contorizează)':''} · target ${K.T} paleți / zi`;
   const pct=K.targetToDate?Math.round(K.total/K.targetToDate*100):null;
   const cls=pct==null?'':pct>=100?'ok':pct>=90?'warn':'bad';
   const stat=(l,v,sub,c)=>`<div class="stat ${c||''}"><div class="l">${l}</div><div class="v">${v}</div>${sub?`<div class="sub">${sub}</div>`:''}</div>`;
@@ -1807,7 +1835,7 @@ $('#histBody').addEventListener('change',e=>{
   let v=e.target.value;if(e.target.type==='number')v=v===''?null:+v;if(f==='plate')v=v.toUpperCase().trim();
   rec[f]=v;Store.saveRec(rec);
 });
-['#fFrom','#fTo','#fSup','#fQ','#fDel'].forEach(s=>$(s).addEventListener('input',()=>renderHistory(S.receptions.filter(r=>r.status===($('#fDel').checked?'deleted':'done')))));
+['#fFrom','#fTo','#fSup','#fQ','#fDel'].forEach(s=>$(s).addEventListener('input',()=>renderHistory(histRecs().filter(r=>r.status===($('#fDel').checked?'deleted':'done')))));
 
 /* zip fără compresie (STORE) — suficient pentru fișiere mici, fără biblioteci externe */
 const CRC_T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
@@ -1860,7 +1888,7 @@ const XL_STYLES=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSh
 
 /* export Excel (.xlsx) — generat în browser, fără biblioteci */
 $('#btnExport').addEventListener('click',async()=>{
-  const rows=filteredHistory(S.receptions.filter(r=>r.status==='done'));
+  const rows=filteredHistory(histRecs().filter(r=>r.status==='done'));
   if(!rows.length){toast('Nimic de exportat pentru filtrele alese');return}
   const H=['Zi operațională','Schimb','Data calendaristică','Ora start','Ora sfârșit','Slot programat','Intrat în curte','Ieșit din curte','Urgent','Istoric status','Furnizor','Transportator','Proiect','Nr. auto','Nr. auto programat','Nr. auto corectat','Operator','Nr. aviz / notă','Paleți programați','Paleți','din care mixați','Diferență paleți','Cutii','Durată totală (min)','Durată calendaristică (min)','Standard (min)','Diferență (min)',...STAGES.map(s=>s.n+' (min)'),'Probleme (pe etape)','Comentarii etape',...STAGE_TABS.map(s=>'Poze '+(s.k===GENERAL?'general':s.n)),'Poze total','Observații'];
   const W=[13,7,13,8,8,8,9,9,10,40,22,16,12,14,14,10,18,14,9,8,9,9,7,9,10,9,9,...STAGES.map(()=>10),45,45,...STAGE_TABS.map(()=>8),8,30];
@@ -1885,7 +1913,7 @@ $('#btnExport').addEventListener('click',async()=>{
 
 /* raport HTML cu poze */
 $('#btnExportHtml').addEventListener('click',async()=>{
-  const rows=filteredHistory(S.receptions.filter(r=>r.status==='done'));
+  const rows=filteredHistory(histRecs().filter(r=>r.status==='done'));
   if(!rows.length){toast('Nimic de exportat pentru filtrele alese');return}
   if(rows.length>60&&!confirm(rows.length+' recepții — raportul cu poze poate fi mare. Continui?'))return;
   toast('Se pregătește raportul…');
